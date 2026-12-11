@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AGAVE · QR สั่งค็อกเทล</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Sarabun:wght@300;400;600&family=Playfair+Display:wght@500;600&display=swap" rel="stylesheet">
+<script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js"></script>
+<style>
+:root{
+  --bg:#0A261D;
+  --gold:#D4AF37;
+  --gold-2:#E6C78F;
+  --cream:#E2D5B5;
+  --font:"Sarabun","Noto Sans Thai","Leelawadee UI",Tahoma,system-ui,sans-serif;
+  --serif:"Playfair Display",Georgia,serif;
+}
+*{box-sizing:border-box}
+body{margin:0;background:#04120d;color:var(--cream);font-family:var(--font)}
+.toolbar{
+  display:flex;gap:8px;justify-content:center;flex-wrap:wrap;padding:14px;
+}
+.toolbar button{
+  font:inherit;font-size:14px;padding:8px 16px;border-radius:999px;cursor:pointer;
+  border:1px solid var(--gold);background:transparent;color:var(--gold-2);
+}
+.toolbar button.primary{background:var(--gold);color:#1b1404;font-weight:600}
+.sheet{display:flex;justify-content:center;padding:0 12px 32px}
+.card{
+  width:148mm;min-height:210mm;            /* A5 แนวตั้ง */
+  background:var(--bg);border:1px solid var(--gold);padding:6mm;border-radius:3px;
+}
+.card-inner{
+  height:100%;min-height:198mm;border:2px solid rgba(212,175,55,.9);
+  display:flex;flex-direction:column;align-items:center;text-align:center;padding:10mm 8mm 8mm;
+  background:
+    radial-gradient(500px 300px at 50% -10%, rgba(212,175,55,.16), transparent 65%),
+    var(--bg);
+}
+.leaf{
+  width:13mm;height:13mm;border:1.5px solid var(--gold);border-radius:50%;
+  display:grid;place-items:center;color:var(--gold);font-size:18px;
+}
+h1{
+  font-family:var(--serif);font-weight:600;color:var(--gold-2);
+  font-size:30pt;letter-spacing:.28em;text-indent:.28em;margin:4mm 0 0;
+}
+.sub{letter-spacing:.34em;text-indent:.34em;font-size:8pt;color:var(--gold);margin-top:1mm}
+.lead{font-size:17pt;font-weight:600;color:var(--cream);margin:8mm 0 1mm}
+.lead-en{font-family:var(--serif);font-style:italic;color:var(--gold-2);font-size:11pt}
+.qr-frame{
+  margin:7mm 0 5mm;background:#fff;padding:1mm;border-radius:4mm;
+  box-shadow:0 0 0 1.5mm var(--gold);
+}
+.qr-frame svg{display:block;width:80mm;height:80mm}
+.steps{
+  list-style:none;margin:0;padding:0;display:grid;gap:2mm;font-size:11pt;color:var(--cream);
+}
+.steps b{color:var(--gold-2)}
+.url{margin-top:auto;padding-top:6mm;font-size:8.5pt;color:var(--gold);word-break:break-all}
+.couple{font-size:9pt;color:var(--cream);opacity:.8;margin-top:1mm}
+
+@page{size:A5 portrait;margin:0}
+@media print{
+  body{background:none;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+  .toolbar{display:none}
+  .sheet{padding:0}
+  .card{border:none;border-radius:0;width:148mm;height:210mm}
+}
+</style>
+</head>
+<body>
+<div class="toolbar">
+  <button class="primary" type="button" onclick="window.print()">พิมพ์ (A5)</button>
+  <button type="button" onclick="downloadPng()">ดาวน์โหลดรูป QR (PNG)</button>
+</div>
+
+<div class="sheet">
+  <div class="card"><div class="card-inner">
+    <div class="leaf" aria-hidden="true">✦</div>
+    <h1>AGAVE</h1>
+    <div class="sub">COCKTAIL ATELIER</div>
+
+    <div class="lead">สแกนเพื่อสั่งค็อกเทล</div>
+    <div class="lead-en">Scan to order your cocktail</div>
+
+    <div class="qr-frame" id="qr" role="img" aria-label="QR code ไปหน้าสั่งค็อกเทล"></div>
+
+    <ol class="steps">
+      <li><b>1</b> · ใส่ชื่อผู้รับ</li>
+      <li><b>2</b> · เลือกเมนูแล้วกดสั่ง</li>
+      <li><b>3</b> · รอฟังชื่อที่บาร์</li>
+    </ol>
+
+    <div class="url" id="url"></div>
+    <div class="couple">คุณแมน &amp; คุณสต็อป · 12.12.2569</div>
+  </div></div>
+</div>
+
+<script>
+const ORDER_URL = 'https://kittanasan.github.io/agave-bar/';
+
+function makeQr(){
+  const qr = qrcode(0, 'H');          // H = ทนรอยเปื้อน/รอยพับได้มากที่สุด
+  qr.addData(ORDER_URL);
+  qr.make();
+  return qr;
+}
+
+function qrSvg(qr){
+  const n = qr.getModuleCount();
+  let path = '';
+  for(let r = 0; r < n; r++){
+    for(let c = 0; c < n; c++){
+      if(qr.isDark(r, c)) path += 'M' + c + ' ' + r + 'h1v1h-1z';
+    }
+  }
+  // ขอบขาว 4 ช่องรอบ QR (quiet zone) ให้กล้องมือถืออ่านได้ง่าย
+  return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="-4 -4 ' + (n + 8) + ' ' + (n + 8) + '" shape-rendering="crispEdges">' +
+    '<path fill="#0A261D" d="' + path + '"/></svg>';
+}
+
+function downloadPng(){
+  const qr = makeQr();
+  const n = qr.getModuleCount(), quiet = 4, scale = 24;
+  const size = (n + quiet * 2) * scale;
+  const cv = document.createElement('canvas');
+  cv.width = cv.height = size;
+  const ctx = cv.getContext('2d');
+  ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, size, size);
+  ctx.fillStyle = '#0A261D';
+  for(let r = 0; r < n; r++) for(let c = 0; c < n; c++)
+    if(qr.isDark(r, c)) ctx.fillRect((c + quiet) * scale, (r + quiet) * scale, scale, scale);
+  const a = document.createElement('a');
+  a.href = cv.toDataURL('image/png');
+  a.download = 'agave-order-qr.png';
+  a.click();
+}
+
+document.getElementById('qr').innerHTML = qrSvg(makeQr());
+document.getElementById('url').textContent = ORDER_URL.replace(/^https:\/\//, '');
+</script>
+</body>
+</html>
