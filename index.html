@@ -171,6 +171,45 @@ input,select,textarea{font-family:inherit;font-size:16px}
 .err{font-size:13px;color:#f0a49d;display:none}
 .field.invalid .err{display:block}
 
+/* ช่องชื่อผู้รับ: ข้อมูลจำเป็น เน้นให้เห็นชัด */
+.name-card{
+  position:relative;
+  border:1.5px solid var(--accent);
+  background:
+    linear-gradient(135deg, rgba(201,168,106,.16), rgba(201,168,106,.04) 60%),
+    var(--surface);
+  box-shadow:0 0 0 4px rgba(201,168,106,.10), var(--shadow);
+}
+.name-card .card-head h2{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.req-badge{
+  font-size:12px;font-weight:700;letter-spacing:.02em;
+  padding:2px 10px;border-radius:999px;
+  background:var(--accent);color:#241a08;
+}
+.req-star{color:var(--accent-2);font-weight:700}
+.name-card .input{
+  min-height:54px;font-size:18px;
+  background:#0f0d13;border:2px solid var(--accent);
+  animation:namePulse 2.2s ease-in-out infinite;
+}
+.name-card .input::placeholder{color:#8d82a0}
+.name-card .input:focus{animation:none;box-shadow:0 0 0 4px rgba(201,168,106,.28)}
+@keyframes namePulse{
+  0%,100%{box-shadow:0 0 0 0 rgba(201,168,106,0)}
+  50%{box-shadow:0 0 0 5px rgba(201,168,106,.22)}
+}
+.name-ok{display:none;margin-left:6px;font-size:13px;font-weight:600;color:var(--ok)}
+/* ใส่ชื่อแล้ว → เปลี่ยนเป็นสีเขียว เลิกกระพริบ */
+.name-card.filled{border-color:var(--ok);box-shadow:0 0 0 4px var(--ok-soft), var(--shadow);
+  background:linear-gradient(135deg, rgba(95,191,138,.12), rgba(95,191,138,.03) 60%), var(--surface)}
+.name-card.filled .input{border-color:var(--ok);animation:none}
+.name-card.filled .req-badge{background:var(--ok);color:#06210f}
+.name-card.filled .name-ok{display:inline}
+/* กดสั่งโดยไม่ใส่ชื่อ → สีแดง */
+.name-card.invalid{border-color:var(--danger);box-shadow:0 0 0 4px var(--danger-soft), var(--shadow)}
+.name-card.invalid .input{border-color:var(--danger);animation:none}
+@media (prefers-reduced-motion: reduce){ .name-card .input{animation:none} }
+
 /* ============ Menu grid ============ */
 .section-title{display:flex;align-items:baseline;gap:10px;margin-bottom:10px;flex-wrap:wrap}
 .section-title h2{font-family:var(--serif);font-size:20px;font-weight:600}
@@ -394,14 +433,15 @@ input,select,textarea{font-family:inherit;font-size:16px}
     </div>
   </aside>
 
-  <div class="card" style="margin-bottom:20px">
+  <div class="card name-card" id="nameCard" style="margin-bottom:20px">
     <div class="card-head">
-      <h2>1. ใครเป็นคนรับค็อกเทล?</h2>
+      <h2>1. ใครเป็นคนรับค็อกเทล? <span class="req-badge">จำเป็น</span></h2>
       <span class="hint">ชื่อนี้จะถูกเรียกที่บาร์</span>
     </div>
     <div class="field" id="nameField">
-      <label for="customerName">ชื่อผู้รับค็อกเทล</label>
-      <input class="input" id="customerName" type="text" maxlength="24" autocomplete="name"
+      <label for="customerName">ชื่อผู้รับค็อกเทล <span class="req-star" aria-hidden="true">*</span>
+        <span class="name-ok" aria-hidden="true">✓ พร้อมสั่ง</span></label>
+      <input class="input" id="customerName" type="text" maxlength="24" autocomplete="name" required aria-required="true"
              placeholder="เช่น คุณนัท, โต๊ะ 5, พี่เบิร์ด" oninput="App.onNameInput(this.value)">
       <span class="err" id="nameErr">กรุณาใส่ชื่อผู้รับค็อกเทลก่อนสั่ง</span>
     </div>
@@ -745,8 +785,9 @@ const App = (() => {
 
   /* ---------- name ---------- */
   function onNameInput(v){
-    const f = $('#nameField');
-    if(v.trim()) f.classList.remove('invalid');
+    const has = !!String(v || '').trim();
+    if(has){ $('#nameField').classList.remove('invalid'); $('#nameCard').classList.remove('invalid'); }
+    $('#nameCard').classList.toggle('filled', has);
   }
   function getCustomerName(){ return ($('#customerName').value || '').trim(); }
 
@@ -754,6 +795,7 @@ const App = (() => {
   function openCheckout(){
     if(totalItems() === 0){ toast('ยังไม่ได้เลือกเมนู', 'warn'); return; }
     const nameVal = getCustomerName();
+    if(!nameVal){ $('#nameCard').classList.add('invalid'); $('#nameField').classList.add('invalid'); }
     const lines = Object.keys(state.cart).map(id => {
       const m = menuById(id); return m ? '<li><span>' + esc(m.name) + ' (' + esc(m.th) + ')</span><span>×' + state.cart[id] + '</span></li>' : '';
     }).join('');
@@ -842,7 +884,7 @@ const App = (() => {
     }
     pendingOrderId = null;
 
-    $('#customerName').value = name;
+    $('#customerName').value = name; onNameInput(name);
     state.myIds.push(order.id);
     writeJSON(LS_MYIDS, state.myIds);
     state.cart = {}; saveCart();
@@ -1075,7 +1117,7 @@ const App = (() => {
     // ชื่อที่ใช้ล่าสุด
     try{
       const last = localStorage.getItem('wcb_lastname');
-      if(last) $('#customerName').value = last;
+      if(last){ $('#customerName').value = last; onNameInput(last); }
     }catch(e){}
 
     // เก็บชื่อไว้ใช้ครั้งถัดไป
