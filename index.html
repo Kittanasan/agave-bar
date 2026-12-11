@@ -362,6 +362,15 @@ input,select,textarea{font-family:inherit;font-size:16px}
 .modal-box h3{font-family:var(--serif);font-size:20px;margin-bottom:4px}
 
 /* ============ แถบเปิดแจ้งเตือน (Web Push) ============ */
+.announce-gate{
+  position:fixed;left:50%;bottom:18px;transform:translateX(-50%);z-index:80;
+  display:grid;gap:4px;width:min(92vw,520px);padding:16px 18px;border-radius:16px;
+  border:2px solid var(--accent);background:#1b1622;color:var(--text);font:inherit;font-size:17px;font-weight:600;
+  box-shadow:0 14px 40px rgba(0,0,0,.55);cursor:pointer;animation:gatePulse 1.6s ease-in-out infinite;
+}
+.announce-gate small{font-size:12.5px;font-weight:400;color:var(--muted)}
+@keyframes gatePulse{50%{box-shadow:0 14px 40px rgba(0,0,0,.55),0 0 0 6px rgba(201,168,106,.25)}}
+@media (prefers-reduced-motion: reduce){.announce-gate{animation:none}}
 .push-banner{
   display:grid;gap:8px;padding:14px 16px;margin-bottom:12px;border-radius:var(--radius);
   border:1px dashed var(--accent);background:var(--accent-soft);font-size:14px;color:var(--text);
@@ -1096,7 +1105,8 @@ const App = (() => {
     // มือถือเล่นเสียงได้เฉพาะหลังผู้ใช้แตะหน้าจอ → เตรียมไว้ตอนกดสั่ง
     try{
       if(!audioCtx){ const AC = window.AudioContext || window.webkitAudioContext; if(AC) audioCtx = new AC(); }
-      if(audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
+      if(audioCtx && audioCtx.state !== 'running') audioCtx.resume();   // iOS: 'interrupted' หลังสลับแอป/สายเข้า
+      if(audioCtx && !audioCtx.onstatechange) audioCtx.onstatechange = () => renderAnnounceGate();
     }catch(e){}
   }
 
@@ -1322,19 +1332,103 @@ const App = (() => {
   }
   function saveAnnounce(){ writeJSON(LS_ANNOUNCE, announceCfg); renderAnnounceBtn(); }
 
+  const liveUtterances = [];   // iOS: ถ้า utterance ถูกเก็บกวาดหน่วยความจำก่อนพูดจบ เสียงจะหยุดกลางคัน
   function speakText(text){
     if(!('speechSynthesis' in window)) return false;
     const voice = pickVoice();
+    try{ speechSynthesis.cancel(); speechSynthesis.resume(); }catch(e){}   // iOS: กันระบบพูดค้างหลังว่างนาน
     for(let i = 0; i < Math.max(1, announceCfg.repeat); i++){
       const u = new SpeechSynthesisUtterance(text);
       u.lang = 'th-TH';
       if(voice) u.voice = voice;
       u.rate = announceCfg.rate;
       u.volume = 1;
+      u.onend = u.onerror = () => { const k = liveUtterances.indexOf(u); if(k >= 0) liveUtterances.splice(k, 1); };
+      liveUtterances.push(u);
       speechSynthesis.speak(u);
     }
     return true;
   }
+
+  /* ---------- iPad/iPhone: ต้องแตะหน้าจอก่อนทุกครั้งที่เปิดหน้าใหม่ จึงจะพูดได้ ----------
+     และต้องกันจอดับ (จอล็อก = Safari หยุดทำงาน ไม่ดึงข้อมูลและไม่ประกาศ) */
+  let announceArmed = false;
+  let wakeLock = null;
+  let keepAlive = null;
+
+  async function requestWakeLock(){
+    try{
+      if('wakeLock' in navigator && document.visibilityState === 'visible' && !wakeLock){
+        wakeLock = await navigator.wakeLock.request('screen');
+        wakeLock.addEventListener('release', () => { wakeLock = null; });
+      }
+    }catch(e){ wakeLock = null; }
+  }
+
+  /* เสียงเบามากต่อเนื่อง: กันลำโพงบลูทูธเข้าโหมดพัก (ตัดเสียงช่วงแรก/ปิดตัวเอง) และกัน iOS ปิด audio session */
+  function startKeepAlive(){
+    if(!audioCtx || keepAlive) return;
+    try{
+      const osc = audioCtx.createOscillator(), g = audioCtx.createGain();
+      osc.frequency.value = 40;          // ต่ำมาก + เบามาก แทบไม่ได้ยิน
+      g.gain.value = 0.0015;
+      osc.connect(g).connect(audioCtx.destination);
+      osc.start();
+      keepAlive = { osc, g };
+    }catch(e){}
+  }
+  function stopKeepAlive(){
+    if(!keepAlive) return;
+    try{ keepAlive.osc.stop(); keepAlive.osc.disconnect(); }catch(e){}
+    keepAlive = null;
+  }
+
+  function audioReady(){
+    return announceArmed && audioCtx && audioCtx.state === 'running';
+  }
+
+  /* เรียกจากการแตะเท่านั้น */
+  function armAnnounce(){
+    unlockAudio();
+    if('speechSynthesis' in window){
+      try{ speechSynthesis.cancel(); }catch(e){}
+      const u = new SpeechSynthesisUtterance('ระบบประกาศเสียงพร้อมแล้ว');   // iOS ต้องพูดข้อความจริงจากการแตะ 1 ครั้ง
+      u.lang = 'th-TH'; const v = pickVoice(); if(v) u.voice = v; u.rate = announceCfg.rate; u.volume = 1;
+      liveUtterances.push(u); speechSynthesis.speak(u);
+    }
+    announceArmed = true;
+    setTimeout(startKeepAlive, 300);
+    requestWakeLock();
+    renderAnnounceGate(); renderAnnounceBtn();
+  }
+
+  function disarmAnnounce(){
+    announceArmed = false;
+    stopKeepAlive();
+    if(wakeLock){ try{ wakeLock.release(); }catch(e){} wakeLock = null; }
+    renderAnnounceGate();
+  }
+
+  /* แถบ "แตะเพื่อเปิดเสียงประกาศ" ฝั่งร้าน เมื่อเปิดประกาศไว้แต่เสียงยังไม่พร้อม */
+  function renderAnnounceGate(){
+    let el = $('#announceGate');
+    const need = announceCfg.on && state.mode === 'shop' && !audioReady();
+    if(!need){ if(el) el.remove(); return; }
+    if(!el){
+      el = document.createElement('button');
+      el.id = 'announceGate'; el.type = 'button'; el.className = 'announce-gate';
+      el.onclick = armAnnounce;
+      el.innerHTML = '🔊 แตะตรงนี้เพื่อเปิดเสียงประกาศ<small>iPad/iPhone ต้องแตะ 1 ครั้งทุกครั้งที่เปิดหน้านี้ใหม่ หรือกลับมาจากแอปอื่น</small>';
+      document.body.appendChild(el);
+    }
+  }
+
+  document.addEventListener('visibilitychange', () => {
+    if(document.visibilityState !== 'visible') return;
+    if(audioCtx && audioCtx.state !== 'running'){ try{ audioCtx.resume(); }catch(e){} }
+    if(announceArmed){ requestWakeLock(); }
+    setTimeout(renderAnnounceGate, 400);   // ถ้า iOS ไม่ยอมให้เสียงกลับมาเอง → ขึ้นแถบให้แตะใหม่
+  });
 
   function announceText(c){
     const q = parseInt(String(c.code || '').replace(/\D/g, ''), 10);
@@ -1407,18 +1501,21 @@ const App = (() => {
   function toggleAnnounce(on){
     announceCfg.on = !!on;
     if(on){
-      unlockAudio();
       markAllAnnounced();   // ไม่ย้อนประกาศคิวที่เรียกไปแล้ว
-      if('speechSynthesis' in window) speechSynthesis.speak(new SpeechSynthesisUtterance(''));   // ปลดล็อกเสียงด้วยการแตะครั้งนี้
+      armAnnounce();        // ปลดล็อกเสียง + กันจอดับ ด้วยการแตะครั้งนี้
       toast('เปิดประกาศเสียงแล้ว · เปิดหน้านี้ค้างไว้ที่ฝั่งร้านค้า');
     } else {
       if('speechSynthesis' in window) speechSynthesis.cancel();
+      disarmAnnounce();
       toast('ปิดประกาศเสียงแล้ว');
     }
     saveAnnounce(); closeModal();
   }
 
-  function testAnnounce(){ announce({ name:'คุณนัท', code:'A01' }); }
+  function testAnnounce(){
+    if(!announceArmed){ unlockAudio(); announceArmed = true; startKeepAlive(); requestWakeLock(); renderAnnounceGate(); }
+    announce({ name:'คุณนัท', code:'A01' });
+  }
 
   /* ---------- settings / reset ---------- */
   function openSettings(){
@@ -1475,6 +1572,7 @@ const App = (() => {
     renderCart();
     if(state.mode === 'customer') renderMyOrders();
     else { renderShop(); announceNewCalls(); }
+    renderAnnounceGate();
   }
 
   /* ---------- init ---------- */
