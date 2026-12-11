@@ -474,7 +474,7 @@ const App = (() => {
   'use strict';
 
   /* URL ของ Web App จาก Apps Script (ลงท้ายด้วย /exec) — ดูขั้นตอนใน README.md */
-  const SHEET_API = '';
+  const SHEET_API = 'https://script.google.com/macros/s/AKfycbz1ertivwlsRBIBn6gIthLDWRcMSuN9pWGKNxYfyfxEk5aD_kQtbIJSVtq5b8gWKY7k/exec';
   const REMOTE = !!SHEET_API;
   const POLL_SHOP_MS = 4000;       // ฝั่งร้านดึงออเดอร์ใหม่ทุก 4 วินาที
   const POLL_CUSTOMER_MS = 12000;  // ฝั่งลูกค้าเช็กสถานะทุก 12 วินาที (เฉพาะตอนมีออเดอร์ค้าง)
