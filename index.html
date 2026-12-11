@@ -344,6 +344,7 @@ input,select,textarea{font-family:inherit;font-size:16px}
 }
 .chip[aria-pressed="true"]{background:var(--accent-soft);border-color:rgba(201,168,106,.6);color:var(--accent-2);font-weight:600}
 .footnote{text-align:center;font-size:12px;color:#746a84;padding:24px 0 8px}
+.footnote.sync-error{color:var(--danger)}
 @media(max-width:560px){.clock{display:none}}
 </style>
 </head>
@@ -444,7 +445,7 @@ input,select,textarea{font-family:inherit;font-size:16px}
     <span class="count" id="servedCount"></span>
   </div>
   <div id="servedList" class="shop-grid"></div>
-  <p class="footnote">ข้อมูลถูกเก็บในเครื่องนี้ (localStorage) · เปิดทั้งสองแท็บ/สองเครื่องแล้วรีเฟรชเพื่อดูออเดอร์ล่าสุด</p>
+  <p class="footnote" id="syncNote"></p>
 </section>
 </main>
 
@@ -466,16 +467,24 @@ input,select,textarea{font-family:inherit;font-size:16px}
 /* =========================================================
    Wedding Cocktail Ordering App
    ฝั่งลูกค้า (customer) + ฝั่งร้านค้า (shop)
-   ข้อมูลเก็บใน localStorage ของเบราว์เซอร์
+   ออเดอร์ซิงก์ผ่าน Google Sheets (ถ้าใส่ SHEET_API)
+   ถ้าเว้น SHEET_API ว่าง จะเก็บใน localStorage ของเครื่องนี้อย่างเดียว
    ========================================================= */
 const App = (() => {
   'use strict';
+
+  /* URL ของ Web App จาก Apps Script (ลงท้ายด้วย /exec) — ดูขั้นตอนใน README.md */
+  const SHEET_API = '';
+  const REMOTE = !!SHEET_API;
+  const POLL_SHOP_MS = 4000;       // ฝั่งร้านดึงออเดอร์ใหม่ทุก 4 วินาที
+  const POLL_CUSTOMER_MS = 12000;  // ฝั่งลูกค้าเช็กสถานะทุก 12 วินาที (เฉพาะตอนมีออเดอร์ค้าง)
 
   const LS_ORDERS = 'wcb_orders_v1';
   const LS_CART   = 'wcb_cart_v1';
   const LS_MODE   = 'wcb_mode_v1';
   const LS_MYIDS  = 'wcb_myids_v1';
   const LS_CALL   = 'wcb_calls_v1';
+  const LS_PIN    = 'wcb_shop_pin_v1';
 
   /* ---------- เมนูค็อกเทล (ตามป้ายจริงที่บูธ · ไม่แสดงราคา) ----------
      รูปใช้จาก Wikimedia Commons (public domain / CC) — ถ้าอยากใช้รูปถ่ายจริงของร้าน
@@ -506,8 +515,8 @@ const App = (() => {
     { id:'lg1', group:'long', name:'Gin & Tonic', th:'จินโทนิค', color:'#F0F0F0',
       desc:'จิน · โทนิค · มะนาวหั่น', tags:[['soft','สดชื่น'],['strong','แอลกอฮอล์']],
       photo: WM + '0/04/Gin_and_tonic_cocktail_with_wedge_of_lime.jpg/960px-Gin_and_tonic_cocktail_with_wedge_of_lime.jpg' },
-    { id:'lg2', group:'long', name:'Malibu Apple Pie', th:'มาลีบูพายแอปเปิล', color:'#D99B26',
-      desc:'มาลีบู · น้ำแอปเปิล · อบเชย', tags:[['sweet','หวาน'],['strong','แอลกอฮอล์']],
+    { id:'lg2', group:'long', name:'Malibu Pineapple', th:'มาลีบูสับปะรด', color:'#D99B26',
+      desc:'มาลีบู · น้ำสับปะรด', tags:[['sweet','หวาน'],['strong','แอลกอฮอล์']],
       photo: 'https://images.unsplash.com/photo-1621263764928-df1444c5e859?auto=format&fit=crop&w=960&q=70' },
     { id:'lg3', group:'long', name:'Tequila Sunrise', th:'เตกีล่าซันไรส์', color:'#EE592E',
       desc:'เตกีล่า · น้ำส้ม · เกรนาดีน', tags:[['sweet','หวานผลไม้'],['strong','แอลกอฮอล์']],
@@ -541,6 +550,106 @@ const App = (() => {
   function hhmm(ts){ const d = new Date(ts); return pad2(d.getHours()) + ':' + pad2(d.getMinutes()); }
   function fmtDate(ts){ const d = new Date(ts); return pad2(d.getDate())+'/'+pad2(d.getMonth()+1)+'/'+d.getFullYear()+' '+hhmm(ts); }
 
+  /* ---------- Google Sheets sync ----------
+     ทุกคำตอบจากเซิร์ฟเวอร์มีออเดอร์และประวัติเรียกทั้งหมด → เก็บลง localStorage เป็นแคช
+     โค้ดแสดงผลเดิมจึงอ่านจาก getOrders() ได้เหมือนเดิม */
+  let mutSeq = 0;        // นับครั้งที่มีการแก้ข้อมูล (ใช้ทิ้งผลดึงข้อมูลที่เก่ากว่า)
+  let pendingMut = 0;    // จำนวนคำสั่งแก้ข้อมูลที่ยังรอคำตอบ
+  let syncing = false;
+  let lastPoll = 0;
+  let syncState = { ok: null, at: 0 };
+
+  async function api(action, data, askPin){
+    const pin = readJSON(LS_PIN, '');
+    const res = await fetch(SHEET_API, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },   // text/plain → ไม่ต้อง preflight CORS
+      body: JSON.stringify(Object.assign({ action: action, pin: pin }, data || {}))
+    });
+    const json = await res.json();
+    if(!json.ok && json.error === 'bad_pin' && askPin !== false){
+      const p = prompt(pin ? 'รหัสร้านไม่ถูกต้อง ใส่ใหม่อีกครั้ง' : 'ใส่รหัสร้าน (ตั้งไว้ใน Apps Script)');
+      if(p === null){ throw new Error('ยกเลิก'); }
+      writeJSON(LS_PIN, p.trim());
+      return api(action, data, true);
+    }
+    if(!json.ok) throw new Error(json.error || 'server_error');
+    return json;
+  }
+
+  function applySnapshot(json){
+    if(Array.isArray(json.orders)) saveOrders(json.orders);
+    if(Array.isArray(json.calls)) writeJSON(LS_CALL, json.calls);
+    setSyncState(true);
+  }
+
+  function setSyncState(ok){
+    syncState = { ok: ok, at: ok ? now() : syncState.at };
+    renderSyncNote();
+  }
+
+  function renderSyncNote(){
+    const el = $('#syncNote'); if(!el) return;
+    if(!REMOTE){
+      el.textContent = 'ข้อมูลเก็บในเครื่องนี้เท่านั้น (ยังไม่ได้เชื่อม Google Sheets) · ลูกค้าต้องสั่งจากเครื่องเดียวกับร้าน';
+      return;
+    }
+    if(syncState.ok === null) el.textContent = 'กำลังเชื่อมต่อ Google Sheets…';
+    else if(syncState.ok) el.textContent = 'เชื่อมต่อ Google Sheets แล้ว · อัปเดตล่าสุด ' + hhmm(syncState.at) + ':' + pad2(new Date(syncState.at).getSeconds());
+    else el.textContent = 'เชื่อมต่อ Google Sheets ไม่ได้ · กำลังลองใหม่' + (syncState.at ? ' (ข้อมูลล่าสุด ' + hhmm(syncState.at) + ')' : '');
+    el.classList.toggle('sync-error', syncState.ok === false);
+  }
+
+  /* ดึงออเดอร์ล่าสุดจากชีต */
+  async function sync(){
+    if(!REMOTE || syncing) return;
+    syncing = true;
+    const seq = mutSeq;
+    lastPoll = now();
+    try{
+      const json = await api('list', null, false);
+      // ถ้ามีการแก้ข้อมูลเกิดขึ้นระหว่างดึง ผลนี้อาจเก่ากว่าหน้าจอ → ทิ้ง
+      if(seq === mutSeq && pendingMut === 0){ applySnapshot(json); refreshView(); }
+    }catch(e){
+      setSyncState(false);
+    }finally{
+      syncing = false;
+    }
+  }
+
+  /* ส่งการแก้ไขไปที่ชีต (หน้าจออัปเดตไปก่อนแล้ว) */
+  async function mutate(action, data){
+    if(!REMOTE) return;
+    mutSeq++; pendingMut++;
+    try{
+      const json = await api(action, data);
+      pendingMut--;
+      if(pendingMut === 0){ applySnapshot(json); refreshView(); }
+    }catch(e){
+      pendingMut--;
+      toast('บันทึกลงชีตไม่สำเร็จ: ' + e.message, 'warn');
+      mutSeq++;
+      sync();
+    }
+  }
+
+  function refreshView(){
+    render();
+    if($('#modalRoot .call-stage')) openCallBoard();   // จอเรียกคิวที่เปิดค้างไว้ อัปเดตเอง
+  }
+
+  function hasPendingMine(){
+    const orders = getOrders();
+    return state.myIds.some(id => { const o = orders.find(x => x.id === id); return o && o.status !== 'served'; });
+  }
+
+  function pollTick(){
+    if(!REMOTE || document.hidden) return;
+    const gap = state.mode === 'shop' ? POLL_SHOP_MS
+              : hasPendingMine() ? POLL_CUSTOMER_MS : 0;
+    if(gap && now() - lastPoll >= gap) sync();
+  }
+
   /* ---------- toast ---------- */
   function toast(msg, kind){
     const box = $('#toasts'); if(!box) return;
@@ -572,9 +681,10 @@ const App = (() => {
     const cur = state.cart[id] || 0;
     const next = Math.max(0, Math.min(20, cur + delta));
     if(next === 0) delete state.cart[id]; else state.cart[id] = next;
+    pendingOrderId = null;
     saveCart(); renderCart(); renderMenu();
   }
-  function clearCart(){ state.cart = {}; saveCart(); renderCart(); renderMenu(); toast('ล้างตะกร้าแล้ว'); }
+  function clearCart(){ state.cart = {}; pendingOrderId = null; saveCart(); renderCart(); renderMenu(); toast('ล้างตะกร้าแล้ว'); }
   function renderCart(){
     const n = totalItems();
     const bar = $('#cartbar');
@@ -663,7 +773,7 @@ const App = (() => {
       '<ul style="list-style:none;margin:0;padding:0;display:grid;gap:6px;font-size:14px">' + lines + '</ul>' +
       '<div class="modal-actions">' +
         '<button class="btn btn-ghost" type="button" onclick="App.closeModal()">ยกเลิก</button>' +
-        '<button class="btn btn-primary" type="button" onclick="App.confirmOrder()">ยืนยันสั่งค็อกเทล</button>' +
+        '<button class="btn btn-primary" type="button" id="confirmOrderBtn" onclick="App.confirmOrder()">ยืนยันสั่งค็อกเทล</button>' +
       '</div>'
     );
     const inp = $('#checkoutName');
@@ -676,7 +786,11 @@ const App = (() => {
     return n + 1;
   }
 
-  function confirmOrder(){
+  let submitting = false;
+  let pendingOrderId = null;   // ใช้ id เดิมถ้ากดส่งซ้ำหลังเน็ตหลุด → ชีตไม่สร้างออเดอร์ซ้ำ
+
+  async function confirmOrder(){
+    if(submitting) return;
     const nameEl = $('#checkoutName');
     const name = (nameEl.value || '').trim();
     const fEl = $('#modalNameField');
@@ -685,24 +799,48 @@ const App = (() => {
     }
     if(totalItems() === 0){ toast('ตะกร้าว่างแล้ว', 'warn'); closeModal(); return; }
     const note = ($('#checkoutNote').value || '').trim();
-    const orders = getOrders();
-    const q = nextQueueNo(orders);
-    const order = {
-      id: 'ord_' + now() + '_' + Math.random().toString(36).slice(2,7),
-      code: 'A' + pad2(q),
-      queue: q,
-      name: name,
-      note: note,
-      items: Object.keys(state.cart).map(id => ({ id: id, name: menuById(id).name, th: menuById(id).th, qty: state.cart[id] })),
-      status: 'new',            // new -> making -> ready -> served
-      createdAt: now(),
-      startedAt: null,
-      readyAt: null,
-      servedAt: null,
-      calledAt: null
-    };
-    orders.push(order);
-    saveOrders(orders);
+    const items = Object.keys(state.cart).map(id => ({ id: id, name: menuById(id).name, th: menuById(id).th, qty: state.cart[id] }));
+    if(!pendingOrderId) pendingOrderId = 'ord_' + now() + '_' + Math.random().toString(36).slice(2,7);
+    let order;
+
+    if(REMOTE){
+      const btn = $('#confirmOrderBtn');
+      submitting = true;
+      if(btn){ btn.disabled = true; btn.textContent = 'กำลังส่งออเดอร์…'; }
+      try{
+        mutSeq++;
+        const json = await api('create', { order: { id: pendingOrderId, name: name, note: note, items: items } });
+        applySnapshot(json);
+        order = json.order;
+      }catch(e){
+        setSyncState(false);
+        toast('ส่งออเดอร์ไม่สำเร็จ ลองกดอีกครั้ง (' + e.message + ')', 'warn');
+        if(btn){ btn.disabled = false; btn.textContent = 'ยืนยันสั่งค็อกเทล'; }
+        return;
+      }finally{
+        submitting = false;
+      }
+    } else {
+      const orders = getOrders();
+      const q = nextQueueNo(orders);
+      order = {
+        id: pendingOrderId,
+        code: 'A' + pad2(q),
+        queue: q,
+        name: name,
+        note: note,
+        items: items,
+        status: 'new',            // new -> making -> ready -> served
+        createdAt: now(),
+        startedAt: null,
+        readyAt: null,
+        servedAt: null,
+        calledAt: null
+      };
+      orders.push(order);
+      saveOrders(orders);
+    }
+    pendingOrderId = null;
 
     $('#customerName').value = name;
     state.myIds.push(order.id);
@@ -798,7 +936,7 @@ const App = (() => {
     const box = $('#shopQueue');
     if(list.length === 0){
       box.innerHTML = '<div class="empty"><strong>ยังไม่มีออเดอร์</strong>' +
-        (shopFilter === 'active' ? 'รอลูกค้าสั่งเข้ามา — หน้าเว็บจะอัปเดตเมื่อกดรีเฟรช' : 'ไม่มีรายการในหมวดนี้') + '</div>';
+        (shopFilter === 'active' ? (REMOTE ? 'รอลูกค้าสั่งเข้ามา — ออเดอร์ใหม่จะขึ้นเองภายในไม่กี่วินาที' : 'รอลูกค้าสั่งเข้ามา — หน้าเว็บจะอัปเดตเมื่อกดรีเฟรช') : 'ไม่มีรายการในหมวดนี้') + '</div>';
     } else {
       box.innerHTML = list.map(renderOrderCard).join('');
     }
@@ -817,6 +955,7 @@ const App = (() => {
     if(status === 'ready' && !o.readyAt) o.readyAt = now();
     if(status === 'served') o.servedAt = now();
     saveOrders(orders); render();
+    mutate('update', { id: id, fields: { status: o.status, startedAt: o.startedAt, readyAt: o.readyAt, servedAt: o.servedAt } });
   }
 
   function callCustomer(id){
@@ -831,6 +970,7 @@ const App = (() => {
     writeJSON(LS_CALL, calls.slice(0, 10));
     render();
     toast('เรียกลูกค้า: ' + o.name + ' (' + o.code + ')');
+    mutate('call', { id: id, fields: { status: 'served', calledAt: o.calledAt, servedAt: o.servedAt } });
   }
 
   function deleteOrder(id){
@@ -838,6 +978,7 @@ const App = (() => {
     saveOrders(getOrders().filter(o => o.id !== id));
     render();
     toast('ลบออเดอร์แล้ว');
+    mutate('delete', { id: id });
   }
 
   /* ---------- call board (จอเรียกคิว) ---------- */
@@ -866,6 +1007,7 @@ const App = (() => {
   function clearCalls(){
     if(!confirm('ล้างประวัติการเรียกทั้งหมด?')) return;
     writeJSON(LS_CALL, []); closeModal(); toast('ล้างประวัติเรียกแล้ว');
+    mutate('clearCalls');
   }
 
   /* ---------- settings / reset ---------- */
@@ -873,14 +1015,16 @@ const App = (() => {
     const orders = getOrders();
     openModal(
       '<h3>ตั้งค่า / จัดการข้อมูล</h3>' +
-      '<p class="sub">ข้อมูลทั้งหมดเก็บในเบราว์เซอร์เครื่องนี้เท่านั้น</p>' +
+      '<p class="sub">' + (REMOTE ? 'ออเดอร์เก็บใน Google Sheets · ทุกเครื่องเห็นข้อมูลเดียวกัน' : 'ข้อมูลทั้งหมดเก็บในเบราว์เซอร์เครื่องนี้เท่านั้น') + '</p>' +
       '<div style="display:grid;gap:10px;font-size:14px;color:var(--muted)">' +
         '<div>ออเดอร์ทั้งหมด: <strong style="color:var(--text)">' + orders.length + '</strong> รายการ</div>' +
         '<div>โหมดปัจจุบัน: <strong style="color:var(--text)">' + (state.mode === 'shop' ? 'ฝั่งร้านค้า' : 'ฝั่งลูกค้า') + '</strong></div>' +
       '</div>' +
       '<div class="divider" style="margin:16px 0"></div>' +
-      '<p style="font-size:13.5px;color:var(--muted)">ล้างทั้งออเดอร์ ตะกร้า และประวัติการเรียก (ใช้ก่อนเริ่มงาน)</p>' +
+      '<p style="font-size:13.5px;color:var(--muted)">ล้างทั้งออเดอร์ ตะกร้า และประวัติการเรียก (ใช้ก่อนเริ่มงาน)' +
+        (REMOTE ? ' · ลบข้อมูลในชีตด้วย' : '') + '</p>' +
       '<div class="modal-actions">' +
+        (REMOTE ? '<button class="btn btn-ghost" type="button" onclick="App.forgetPin()">ล้างรหัสร้านในเครื่องนี้</button>' : '') +
         '<button class="btn btn-ghost" type="button" onclick="App.closeModal()">ปิด</button>' +
         '<button class="btn btn-danger" type="button" onclick="App.resetAll()">ล้างข้อมูลทั้งหมด</button>' +
       '</div>'
@@ -893,6 +1037,12 @@ const App = (() => {
     state.cart = {}; state.myIds = [];
     closeModal(); render();
     toast('ล้างข้อมูลทั้งหมดแล้ว');
+    mutate('reset');
+  }
+
+  function forgetPin(){
+    try{ localStorage.removeItem(LS_PIN); }catch(e){}
+    toast('ล้างรหัสร้านแล้ว');
   }
 
   /* ---------- modal ---------- */
@@ -942,6 +1092,14 @@ const App = (() => {
     window.addEventListener('storage', () => render());
     // รีเฟรชคิวเป็นระยะ
     setInterval(() => { if(!document.hidden) render(); }, 10000);
+
+    renderSyncNote();
+    if(REMOTE){
+      sync();
+      setInterval(pollTick, 1000);
+      // กลับมาที่แท็บ/ปลดล็อกจอ → ดึงข้อมูลทันที
+      document.addEventListener('visibilitychange', () => { if(!document.hidden) sync(); });
+    }
   }
 
   document.addEventListener('keydown', e => { if(e.key === 'Escape') closeModal(); });
@@ -952,7 +1110,7 @@ const App = (() => {
   return {
     setMode, addToCart, clearCart, openCheckout, confirmOrder, onNameInput,
     setFilter, setStatus, callCustomer, deleteOrder,
-    openCallBoard, clearCalls, openSettings, resetAll, openModal, closeModal
+    openCallBoard, clearCalls, openSettings, resetAll, forgetPin, openModal, closeModal
   };
 })();
 </script>
