@@ -351,6 +351,30 @@ input,select,textarea{font-family:inherit;font-size:16px}
 .modal{position:fixed;inset:0;z-index:70;display:grid;place-items:center;padding:16px;background:rgba(8,7,11,.72);backdrop-filter:blur(4px)}
 .modal-box{width:min(520px,100%);max-height:88vh;overflow:auto;background:var(--bg-2);border:1px solid var(--line);border-radius:20px;padding:20px;box-shadow:var(--shadow)}
 .modal-box h3{font-family:var(--serif);font-size:20px;margin-bottom:4px}
+
+/* ============ แจ้งเตือนลูกค้า: ถึงคิวแล้ว ============ */
+.call-alert{
+  position:fixed;inset:0;z-index:90;display:grid;place-items:center;padding:20px;
+  background:radial-gradient(circle at 50% 40%, rgba(201,168,106,.35), rgba(8,7,11,.92) 70%);
+  animation:caFade .25s ease-out;
+}
+.call-alert-box{
+  width:min(420px,100%);text-align:center;padding:28px 22px 22px;border-radius:24px;
+  background:linear-gradient(160deg,#2a2232,#17131d);border:2px solid var(--accent);
+  box-shadow:0 0 0 6px rgba(201,168,106,.18), 0 20px 60px rgba(0,0,0,.6);
+  animation:caPop .4s cubic-bezier(.2,1.4,.4,1);
+}
+.call-alert .bell{font-size:54px;line-height:1;animation:caRing 1s ease-in-out infinite;transform-origin:50% 10%}
+.call-alert .ca-label{margin-top:10px;font-size:15px;font-weight:700;letter-spacing:.06em;color:var(--accent-2)}
+.call-alert .ca-name{margin-top:6px;font-size:34px;font-weight:700;line-height:1.2;color:var(--text);word-break:break-word}
+.call-alert .ca-code{display:inline-block;margin-top:8px;padding:4px 14px;border-radius:999px;background:var(--accent);color:#241a08;font-weight:700;font-size:18px}
+.call-alert .ca-msg{margin:16px 0 8px;font-size:17px;color:var(--text)}
+.call-alert .ca-items{margin-bottom:18px;font-size:13.5px;color:var(--muted)}
+.call-alert .btn{min-height:52px;font-size:17px}
+@keyframes caFade{from{opacity:0}to{opacity:1}}
+@keyframes caPop{from{transform:scale(.85);opacity:0}to{transform:scale(1);opacity:1}}
+@keyframes caRing{0%,100%{transform:rotate(0)}15%{transform:rotate(16deg)}30%{transform:rotate(-14deg)}45%{transform:rotate(10deg)}60%{transform:rotate(-6deg)}75%{transform:rotate(0)}}
+@media (prefers-reduced-motion: reduce){ .call-alert,.call-alert-box,.call-alert .bell{animation:none} }
 .modal-box .sub{color:var(--muted);font-size:13.5px;margin-bottom:16px}
 .modal-actions{display:flex;gap:8px;justify-content:flex-end;margin-top:18px;flex-wrap:wrap}
 
@@ -502,6 +526,7 @@ input,select,textarea{font-family:inherit;font-size:16px}
 
 <div id="toasts" aria-live="polite"></div>
 <div id="modalRoot"></div>
+<div id="callAlertRoot"></div>
 
 <script>
 /* =========================================================
@@ -517,7 +542,7 @@ const App = (() => {
   const SHEET_API = 'https://script.google.com/macros/s/AKfycbz1ertivwlsRBIBn6gIthLDWRcMSuN9pWGKNxYfyfxEk5aD_kQtbIJSVtq5b8gWKY7k/exec';
   const REMOTE = !!SHEET_API;
   const POLL_SHOP_MS = 4000;       // ฝั่งร้านดึงออเดอร์ใหม่ทุก 4 วินาที
-  const POLL_CUSTOMER_MS = 12000;  // ฝั่งลูกค้าเช็กสถานะทุก 12 วินาที (เฉพาะตอนมีออเดอร์ค้าง)
+  const POLL_CUSTOMER_MS = 6000;   // ฝั่งลูกค้าเช็กสถานะทุก 6 วินาที (เฉพาะตอนมีออเดอร์ที่ยังไม่ถูกเรียก)
 
   const LS_ORDERS = 'wcb_orders_v1';
   const LS_CART   = 'wcb_cart_v1';
@@ -525,6 +550,7 @@ const App = (() => {
   const LS_MYIDS  = 'wcb_myids_v1';
   const LS_CALL   = 'wcb_calls_v1';
   const LS_PIN    = 'wcb_shop_pin_v1';
+  const LS_NOTIFIED = 'wcb_notified_v1';
 
   /* ---------- เมนูค็อกเทล (ตามป้ายจริงที่บูธ · ไม่แสดงราคา) ----------
      รูปใช้จาก Wikimedia Commons (public domain / CC) — ถ้าอยากใช้รูปถ่ายจริงของร้าน
@@ -680,7 +706,8 @@ const App = (() => {
 
   function hasPendingMine(){
     const orders = getOrders();
-    return state.myIds.some(id => { const o = orders.find(x => x.id === id); return o && o.status !== 'served'; });
+    return state.myIds.some(id => { const o = orders.find(x => x.id === id); // ยังไม่ถูกเรียก หรือเพิ่งถูกเรียกไม่เกิน 10 นาที (เผื่อบาร์กด "เรียกซ้ำ")
+      return o && (o.status !== 'served' || (o.calledAt && now() - o.calledAt < 10 * 60 * 1000)); });
   }
 
   function pollTick(){
@@ -833,6 +860,7 @@ const App = (() => {
 
   async function confirmOrder(){
     if(submitting) return;
+    unlockAudio();
     const nameEl = $('#checkoutName');
     const name = (nameEl.value || '').trim();
     const fEl = $('#modalNameField');
@@ -902,6 +930,78 @@ const App = (() => {
       return;
     }
     box.innerHTML = mine.map(renderOrderCard).join('');
+    checkMyCalls(mine);
+  }
+
+  /* ---------- แจ้งเตือนลูกค้าเมื่อบาร์กดเรียก ----------
+     จำไว้ว่าแจ้งการเรียกครั้งไหนไปแล้ว (id + เวลาเรียก) กดเรียกซ้ำก็จะแจ้งอีกครั้ง */
+  const CALL_FRESH_MS = 15 * 60 * 1000;   // ไม่แจ้งการเรียกที่เก่ากว่า 15 นาที (เช่น เปิดหน้าเว็บใหม่ทีหลัง)
+  let audioCtx = null;
+  let titleTimer = null;
+  const baseTitle = document.title;
+
+  function unlockAudio(){
+    // มือถือเล่นเสียงได้เฉพาะหลังผู้ใช้แตะหน้าจอ → เตรียมไว้ตอนกดสั่ง
+    try{
+      if(!audioCtx){ const AC = window.AudioContext || window.webkitAudioContext; if(AC) audioCtx = new AC(); }
+      if(audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
+    }catch(e){}
+  }
+
+  function playChime(){
+    if(!audioCtx) return;
+    try{
+      const t0 = audioCtx.currentTime;
+      [0, .22, .44, 1.1, 1.32, 1.54].forEach((dt, i) => {
+        const osc = audioCtx.createOscillator(), g = audioCtx.createGain();
+        osc.type = 'sine';
+        osc.frequency.value = [880, 1175, 1568][i % 3];
+        g.gain.setValueAtTime(0.0001, t0 + dt);
+        g.gain.exponentialRampToValueAtTime(0.35, t0 + dt + 0.02);
+        g.gain.exponentialRampToValueAtTime(0.0001, t0 + dt + 0.35);
+        osc.connect(g).connect(audioCtx.destination);
+        osc.start(t0 + dt); osc.stop(t0 + dt + 0.4);
+      });
+    }catch(e){}
+  }
+
+  function checkMyCalls(mine){
+    if(state.mode !== 'customer') return;
+    const seen = readJSON(LS_NOTIFIED, {}) || {};
+    const fresh = mine.filter(o => o.calledAt && now() - o.calledAt < CALL_FRESH_MS && seen[o.id] !== o.calledAt);
+    if(!fresh.length) return;
+    fresh.forEach(o => { seen[o.id] = o.calledAt; });
+    writeJSON(LS_NOTIFIED, seen);
+    showCallAlert(fresh.sort((a,b) => b.calledAt - a.calledAt)[0]);
+  }
+
+  function showCallAlert(o){
+    const items = o.items.map(it => esc(it.name) + ' ×' + it.qty).join(' · ');
+    const root = $('#callAlertRoot');
+    root.innerHTML =
+      '<div class="call-alert" role="alertdialog" aria-modal="true" aria-labelledby="callAlertTitle">' +
+        '<div class="call-alert-box">' +
+          '<div class="bell" aria-hidden="true">🔔</div>' +
+          '<div class="ca-label">ถึงคิวของคุณแล้ว!</div>' +
+          '<div class="ca-name" id="callAlertTitle">' + esc(o.name) + '</div>' +
+          '<div class="ca-code">คิว ' + esc(o.code) + '</div>' +
+          '<p class="ca-msg">ค็อกเทลของคุณพร้อมแล้ว<br>เชิญรับที่เคาน์เตอร์บาร์ได้เลย</p>' +
+          '<div class="ca-items">' + items + '</div>' +
+          '<button class="btn btn-primary btn-block" type="button" onclick="App.dismissCallAlert()">รับทราบ ไปรับเลย</button>' +
+        '</div>' +
+      '</div>';
+    unlockAudio(); playChime();
+    try{ if(navigator.vibrate) navigator.vibrate([500, 200, 500, 200, 800]); }catch(e){}
+    // กระพริบชื่อแท็บ เผื่อเปิดแท็บอื่นอยู่
+    clearInterval(titleTimer);
+    let on = false;
+    titleTimer = setInterval(() => { on = !on; document.title = on ? '🔔 ถึงคิว ' + o.code + ' แล้ว!' : baseTitle; }, 1000);
+  }
+
+  function dismissCallAlert(){
+    $('#callAlertRoot').innerHTML = '';
+    clearInterval(titleTimer); titleTimer = null;
+    document.title = baseTitle;
   }
 
   /* ---------- order card ---------- */
@@ -1136,6 +1236,8 @@ const App = (() => {
     setInterval(() => { if(!document.hidden) render(); }, 10000);
 
     renderSyncNote();
+    // แตะหน้าจอครั้งแรก → เปิดใช้เสียงแจ้งเตือน (มือถือบล็อกเสียงจนกว่าผู้ใช้จะแตะ)
+    document.addEventListener('pointerdown', unlockAudio, { once: true });
     if(REMOTE){
       sync();
       setInterval(pollTick, 1000);
@@ -1152,7 +1254,8 @@ const App = (() => {
   return {
     setMode, addToCart, clearCart, openCheckout, confirmOrder, onNameInput,
     setFilter, setStatus, callCustomer, deleteOrder,
-    openCallBoard, clearCalls, openSettings, resetAll, forgetPin, openModal, closeModal
+    openCallBoard, clearCalls, openSettings, resetAll, forgetPin, openModal, closeModal,
+    dismissCallAlert
   };
 })();
 </script>
