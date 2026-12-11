@@ -4,6 +4,12 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#0f0d13">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="assets/icon-192.png">
+<link rel="apple-touch-icon" href="assets/icon-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="AGAVE">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <title>Wedding Cocktail Bar — คุณแมน &amp; คุณสต็อป 12.12.69</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -352,6 +358,15 @@ input,select,textarea{font-family:inherit;font-size:16px}
 .modal-box{width:min(520px,100%);max-height:88vh;overflow:auto;background:var(--bg-2);border:1px solid var(--line);border-radius:20px;padding:20px;box-shadow:var(--shadow)}
 .modal-box h3{font-family:var(--serif);font-size:20px;margin-bottom:4px}
 
+/* ============ แถบเปิดแจ้งเตือน (Web Push) ============ */
+.push-banner{
+  display:grid;gap:8px;padding:14px 16px;margin-bottom:12px;border-radius:var(--radius);
+  border:1px dashed var(--accent);background:var(--accent-soft);font-size:14px;color:var(--text);
+}
+.push-banner strong{display:block;font-size:15px;color:var(--accent-2)}
+.push-banner.ok{border-style:solid;border-color:var(--ok);background:var(--ok-soft)}
+.push-banner.ok strong{color:var(--ok)}
+
 /* ============ แจ้งเตือนลูกค้า: ถึงคิวแล้ว ============ */
 .call-alert{
   position:fixed;inset:0;z-index:90;display:grid;place-items:center;padding:20px;
@@ -498,6 +513,7 @@ input,select,textarea{font-family:inherit;font-size:16px}
     </div>
     <div class="topbar-spacer"></div>
     <a class="btn btn-ghost btn-sm" href="menu.html" target="_blank" rel="noopener">ป้ายเมนู</a>
+    <button class="btn btn-ghost btn-sm" id="announceBtn" onclick="App.openAnnounce()">🔈 ประกาศเสียง: ปิด</button>
     <button class="btn btn-ghost btn-sm" onclick="App.openCallBoard()">จอเรียกคิว</button>
     <button class="btn btn-ghost btn-sm" onclick="App.openSettings()">ตั้งค่า</button>
   </div>
@@ -541,6 +557,19 @@ const App = (() => {
   /* URL ของ Web App จาก Apps Script (ลงท้ายด้วย /exec) — ดูขั้นตอนใน README.md */
   const SHEET_API = 'https://script.google.com/macros/s/AKfycbz1ertivwlsRBIBn6gIthLDWRcMSuN9pWGKNxYfyfxEk5aD_kQtbIJSVtq5b8gWKY7k/exec';
   const REMOTE = !!SHEET_API;
+
+  /* Web Push (Firebase Cloud Messaging) — ค่าจาก Firebase console > Project settings
+     ค่าเหล่านี้เปิดเผยได้ (เป็นค่าฝั่งเว็บ) · ถ้าเว้นว่าง จะไม่มีปุ่มเปิดแจ้งเตือน */
+  const FIREBASE_CONFIG = {
+    apiKey: 'AIzaSyDCxmXraurGlTInBChOBStB2hebBDUUEic',
+    authDomain: 'agave-bar-push.firebaseapp.com',
+    projectId: 'agave-bar-push',
+    messagingSenderId: '235764675058',
+    appId: '1:235764675058:web:e11189df71e8e50d853b6b'
+  };
+  const VAPID_KEY = 'BHUmv42kHPULVDWWyBHT7kO2Qx8xGGVl01-Xm0NZ-X4a7HCqxOvZWpFzfH7OErf5gmsxQ8lWGxMCMIylF9TyRxg';         // Cloud Messaging > Web Push certificates > Key pair
+  const FIREBASE_SDK = 'https://www.gstatic.com/firebasejs/10.12.2/';
+  const PUSH_READY = REMOTE && !!FIREBASE_CONFIG && !!VAPID_KEY;
   const POLL_SHOP_MS = 4000;       // ฝั่งร้านดึงออเดอร์ใหม่ทุก 4 วินาที
   const POLL_CUSTOMER_MS = 6000;   // ฝั่งลูกค้าเช็กสถานะทุก 6 วินาที (เฉพาะตอนมีออเดอร์ที่ยังไม่ถูกเรียก)
 
@@ -551,6 +580,8 @@ const App = (() => {
   const LS_CALL   = 'wcb_calls_v1';
   const LS_PIN    = 'wcb_shop_pin_v1';
   const LS_NOTIFIED = 'wcb_notified_v1';
+  const LS_PUSH_TOKEN = 'wcb_push_token_v1';
+  const LS_PUSH_SUBS = 'wcb_push_subs_v1';   // ออเดอร์ที่ผูกแจ้งเตือนแล้ว
 
   /* ---------- เมนูค็อกเทล (ตามป้ายจริงที่บูธ · ไม่แสดงราคา) ----------
      รูปใช้จาก Wikimedia Commons (public domain / CC) — ถ้าอยากใช้รูปถ่ายจริงของร้าน
@@ -914,10 +945,13 @@ const App = (() => {
 
     $('#customerName').value = name; onNameInput(name);
     state.myIds.push(order.id);
-    writeJSON(LS_MYIDS, state.myIds);
+    writeJSON(LS_MYIDS, state.myIds); syncMyUrl();
     state.cart = {}; saveCart();
     closeModal(); render();
     toast('สั่งสำเร็จ! คิว ' + order.code + ' ชื่อ ' + order.name);
+    autoSubscribe();
+    // เลื่อนไปที่ "ออเดอร์ของฉัน" ให้เห็นสถานะและปุ่มเปิดแจ้งเตือน
+    const mo = $('#myOrders'); if(mo && mo.scrollIntoView) mo.scrollIntoView({ behavior:'smooth', block:'start' });
   }
 
   function renderMyOrders(){
@@ -929,8 +963,122 @@ const App = (() => {
       box.innerHTML = '<div class="empty"><strong>ยังไม่มีออเดอร์</strong>เลือกเมนูด้านบน แล้วกด “สั่งเลย”</div>';
       return;
     }
-    box.innerHTML = mine.map(renderOrderCard).join('');
+    box.innerHTML = pushBannerHtml(mine) + mine.map(renderOrderCard).join('');
     checkMyCalls(mine);
+  }
+
+  /* ---------- Web Push: แจ้งเตือนแม้ไม่ได้เปิดหน้าเว็บ ---------- */
+  const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const isStandalone = (window.matchMedia && matchMedia('(display-mode: standalone)').matches) || navigator.standalone === true;
+
+  /* iPhone: เว็บที่เปิดจากไอคอนหน้าจอโฮมไม่เห็นข้อมูลของ Safari
+     → ใส่รหัสออเดอร์ของฉันไว้ใน URL (?my=) ไอคอนที่สร้างจากหน้านี้จะพาออเดอร์ติดไปด้วย */
+  function syncMyUrl(){
+    try{
+      const ids = state.myIds.slice(-5);
+      const url = location.pathname + (ids.length ? '?my=' + ids.map(encodeURIComponent).join('.') : '');
+      history.replaceState(null, '', url);
+    }catch(e){}
+  }
+  function adoptUrlIds(){
+    try{
+      const m = new URLSearchParams(location.search).get('my');
+      if(!m) return;
+      m.split('.').map(s => s.trim()).filter(s => /^ord_[\w]+$/.test(s)).forEach(id => {
+        if(state.myIds.indexOf(id) < 0) state.myIds.push(id);
+      });
+      writeJSON(LS_MYIDS, state.myIds);
+    }catch(e){}
+  }
+
+  function pushSupported(){
+    return 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+  }
+
+  function pushBannerHtml(mine){
+    if(!PUSH_READY) return '';
+    const waiting = mine.some(o => o.status !== 'served');
+    if(!waiting) return '';
+    const subs = readJSON(LS_PUSH_SUBS, []) || [];
+    const perm = ('Notification' in window) ? Notification.permission : 'unsupported';
+    const allSubbed = mine.filter(o => o.status !== 'served').every(o => subs.indexOf(o.id) >= 0);
+    let inner;
+    if(perm === 'granted' && allSubbed){
+      inner = '<strong>🔔 เปิดแจ้งเตือนแล้ว</strong>ปิดจอหรือออกจากหน้านี้ได้ มือถือจะเด้งแจ้งเตือนเมื่อถึงคิว';
+      return '<div class="push-banner ok">' + inner + '</div>';
+    }
+    if(isIOS && !isStandalone){
+      inner = '<strong>🔔 อยากให้ iPhone เด้งแจ้งเตือนเมื่อถึงคิว?</strong>' +
+        'กดปุ่ม <b>แชร์</b> (สี่เหลี่ยมมีลูกศรขึ้น) → <b>เพิ่มไปยังหน้าจอโฮม</b> แล้วเปิดเว็บจากไอคอน AGAVE ' +
+        'บนหน้าจอโฮม จากนั้นกดเปิดแจ้งเตือนอีกครั้ง · หรือเปิดหน้านี้ค้างไว้ จะมีเสียงเรียกเมื่อถึงคิว';
+      return '<div class="push-banner">' + inner + '</div>';
+    }
+    if(!pushSupported()){
+      return '<div class="push-banner">เปิดหน้านี้ค้างไว้ จะมีเสียงและหน้าต่างแจ้งเมื่อถึงคิว</div>';
+    }
+    if(perm === 'denied'){
+      return '<div class="push-banner">การแจ้งเตือนถูกปิดไว้ในเบราว์เซอร์ · เปิดหน้านี้ค้างไว้ จะมีเสียงเรียกเมื่อถึงคิว</div>';
+    }
+    return '<div class="push-banner">' +
+      '<strong>🔔 ไม่อยากเปิดหน้านี้ค้างไว้?</strong>เปิดแจ้งเตือน แล้วมือถือจะเด้งบอกเมื่อค็อกเทลพร้อม' +
+      '<button class="btn btn-primary btn-block" type="button" id="pushBtn" onclick="App.enablePush()">เปิดแจ้งเตือนเมื่อถึงคิว</button>' +
+    '</div>';
+  }
+
+  function loadScript(src){
+    return new Promise((res, rej) => {
+      if(document.querySelector('script[src="' + src + '"]')) return res();
+      const s = document.createElement('script');
+      s.src = src; s.onload = res; s.onerror = () => rej(new Error('โหลดไม่สำเร็จ'));
+      document.head.appendChild(s);
+    });
+  }
+
+  async function getPushToken(){
+    const reg = await navigator.serviceWorker.register('firebase-messaging-sw.js?cfg=' + encodeURIComponent(JSON.stringify(FIREBASE_CONFIG)));
+    await loadScript(FIREBASE_SDK + 'firebase-app-compat.js');
+    await loadScript(FIREBASE_SDK + 'firebase-messaging-compat.js');
+    if(!firebase.apps.length) firebase.initializeApp(FIREBASE_CONFIG);
+    const token = await firebase.messaging().getToken({ vapidKey: VAPID_KEY, serviceWorkerRegistration: reg });
+    if(!token) throw new Error('ไม่ได้รับ token');
+    writeJSON(LS_PUSH_TOKEN, token);
+    return token;
+  }
+
+  /* ผูกแจ้งเตือนกับออเดอร์ของฉันที่ยังไม่ถูกเรียก */
+  async function subscribeMine(token){
+    const orders = getOrders();
+    const ids = state.myIds.filter(id => { const o = orders.find(x => x.id === id); return o && o.status !== 'served'; });
+    if(!ids.length) return;
+    await api('subscribe', { token: token, orderIds: ids }, false);
+    const subs = readJSON(LS_PUSH_SUBS, []) || [];
+    writeJSON(LS_PUSH_SUBS, subs.concat(ids.filter(id => subs.indexOf(id) < 0)).slice(-50));
+  }
+
+  async function enablePush(){
+    const btn = $('#pushBtn');
+    if(btn){ btn.disabled = true; btn.textContent = 'กำลังเปิดแจ้งเตือน…'; }
+    unlockAudio();
+    try{
+      const perm = await Notification.requestPermission();   // ต้องเรียกจากการแตะปุ่ม
+      if(perm !== 'granted'){ toast('ไม่ได้อนุญาตการแจ้งเตือน · เปิดหน้านี้ค้างไว้แทนได้', 'warn'); render(); return; }
+      const token = await getPushToken();
+      await subscribeMine(token);
+      toast('เปิดแจ้งเตือนแล้ว · ออกจากหน้านี้ได้เลย');
+    }catch(e){
+      toast('เปิดแจ้งเตือนไม่สำเร็จ (' + e.message + ') · เปิดหน้านี้ค้างไว้แทนได้', 'warn');
+    }
+    render();
+  }
+
+  /* สั่งออเดอร์ใหม่ในเครื่องที่เคยอนุญาตแล้ว → ผูกให้อัตโนมัติ */
+  async function autoSubscribe(){
+    if(!PUSH_READY || !pushSupported() || Notification.permission !== 'granted') return;
+    try{
+      const token = readJSON(LS_PUSH_TOKEN, '') || await getPushToken();
+      await subscribeMine(token);
+      render();
+    }catch(e){}
   }
 
   /* ---------- แจ้งเตือนลูกค้าเมื่อบาร์กดเรียก ----------
@@ -1152,6 +1300,122 @@ const App = (() => {
     mutate('clearCalls');
   }
 
+  /* ---------- ประกาศชื่อออกลำโพง (ฝั่งร้าน) ----------
+     เปิดในเครื่องที่ต่อกับเครื่องเสียงของงาน เครื่องนั้นจะอ่านชื่อทุกครั้งที่มีการเรียกลูกค้า
+     ไม่ว่าจะกดเรียกจากเครื่องไหนก็ตาม (ดึงรายการเรียกจากชีตทุก 4 วินาที) */
+  const LS_ANNOUNCE = 'wcb_announce_v1';
+  const LS_ANNOUNCED = 'wcb_announced_v1';
+  const ANNOUNCE_MAX_AGE = 2 * 60 * 1000;   // ไม่ประกาศการเรียกที่เก่ากว่า 2 นาที
+  let announceCfg = Object.assign({ on:false, voice:'', repeat:2, rate:0.9 }, readJSON(LS_ANNOUNCE, {}) || {});
+
+  function thaiVoices(){
+    if(!('speechSynthesis' in window)) return [];
+    return speechSynthesis.getVoices().filter(v => /^th/i.test(v.lang));
+  }
+  function pickVoice(){
+    const vs = thaiVoices();
+    return vs.find(v => v.name === announceCfg.voice) || vs[0] || null;
+  }
+  function saveAnnounce(){ writeJSON(LS_ANNOUNCE, announceCfg); renderAnnounceBtn(); }
+
+  function speakText(text){
+    if(!('speechSynthesis' in window)) return false;
+    const voice = pickVoice();
+    for(let i = 0; i < Math.max(1, announceCfg.repeat); i++){
+      const u = new SpeechSynthesisUtterance(text);
+      u.lang = 'th-TH';
+      if(voice) u.voice = voice;
+      u.rate = announceCfg.rate;
+      u.volume = 1;
+      speechSynthesis.speak(u);
+    }
+    return true;
+  }
+
+  function announceText(c){
+    const q = parseInt(String(c.code || '').replace(/\D/g, ''), 10);
+    return 'ขอเชิญ ' + c.name + (q ? ' คิว เอ ' + q : '') + ' รับค็อกเทลที่บาร์ค่ะ';
+  }
+
+  function announce(c){
+    unlockAudio(); playChime();
+    setTimeout(() => speakText(announceText(c)), 1900);   // รอเสียงกริ่งจบก่อน
+  }
+
+  /* เรียกหลังทุกครั้งที่ข้อมูลอัปเดต: ประกาศเฉพาะการเรียกใหม่ที่ยังไม่เคยประกาศในเครื่องนี้ */
+  function announceNewCalls(){
+    if(!announceCfg.on || state.mode !== 'shop') return;
+    const done = readJSON(LS_ANNOUNCED, []) || [];
+    const fresh = (readJSON(LS_CALL, []) || [])
+      .filter(c => c && c.id && done.indexOf(c.id) < 0 && now() - c.at < ANNOUNCE_MAX_AGE)
+      .sort((a, b) => a.at - b.at);
+    if(!fresh.length) return;
+    fresh.forEach((c, i) => setTimeout(() => announce(c), i * 6000));
+    writeJSON(LS_ANNOUNCED, done.concat(fresh.map(c => c.id)).slice(-200));
+  }
+
+  function markAllAnnounced(){
+    writeJSON(LS_ANNOUNCED, (readJSON(LS_CALL, []) || []).map(c => c.id));
+  }
+
+  function renderAnnounceBtn(){
+    const b = $('#announceBtn'); if(!b) return;
+    b.textContent = announceCfg.on ? '🔊 ประกาศเสียง: เปิด' : '🔈 ประกาศเสียง: ปิด';
+    b.classList.toggle('btn-primary', announceCfg.on);
+    b.classList.toggle('btn-ghost', !announceCfg.on);
+  }
+
+  function openAnnounce(){
+    const vs = thaiVoices();
+    const supported = 'speechSynthesis' in window;
+    const opts = vs.map(v => '<option value="' + esc(v.name) + '"' + (pickVoice() && pickVoice().name === v.name ? ' selected' : '') + '>' + esc(v.name) + '</option>').join('');
+    openModal(
+      '<h3>ประกาศชื่อออกลำโพง</h3>' +
+      '<p class="sub">เปิดในเครื่องที่ต่อสายเข้าเครื่องเสียงของงาน (ช่องหูฟัง/บลูทูธ) ' +
+        'เครื่องนี้จะอ่านชื่อลูกค้าทุกครั้งที่บาร์กด “เรียกลูกค้า” จากเครื่องไหนก็ได้</p>' +
+      (!supported ? '<p class="err" style="display:block">เบราว์เซอร์นี้อ่านออกเสียงไม่ได้ ลองใช้ Chrome หรือ Safari</p>' :
+        !vs.length ? '<p class="err" style="display:block">เครื่องนี้ไม่มีเสียงภาษาไทย จะอ่านด้วยเสียงอื่นแทน ' +
+          '(Windows: ติดตั้งภาษาไทยใน Settings → Time &amp; language → Speech · มือถือ/iPad มักมีอยู่แล้ว)</p>' : '') +
+      '<div style="display:grid;gap:12px;margin-top:8px">' +
+        (vs.length ? '<div class="field"><label for="annVoice">เสียงที่ใช้อ่าน</label>' +
+          '<select class="input" id="annVoice" onchange="App.setAnnounce(\'voice\', this.value)">' + opts + '</select></div>' : '') +
+        '<div class="field"><label for="annRepeat">อ่านซ้ำ</label>' +
+          '<select class="input" id="annRepeat" onchange="App.setAnnounce(\'repeat\', +this.value)">' +
+            [1,2,3].map(n => '<option value="' + n + '"' + (announceCfg.repeat === n ? ' selected' : '') + '>' + n + ' รอบ</option>').join('') +
+          '</select></div>' +
+        '<div class="field"><label for="annRate">ความเร็ว</label>' +
+          '<select class="input" id="annRate" onchange="App.setAnnounce(\'rate\', +this.value)">' +
+            [[0.8,'ช้า'],[0.9,'ปกติ'],[1.05,'เร็ว']].map(r => '<option value="' + r[0] + '"' + (announceCfg.rate === r[0] ? ' selected' : '') + '>' + r[1] + '</option>').join('') +
+          '</select></div>' +
+      '</div>' +
+      '<p style="font-size:13px;color:var(--muted);margin-top:12px">ตัวอย่าง: “' + esc(announceText({ name:'คุณนัท', code:'A01' })) + '”</p>' +
+      '<div class="modal-actions">' +
+        '<button class="btn btn-ghost" type="button" onclick="App.testAnnounce()">ทดสอบเสียง</button>' +
+        (announceCfg.on
+          ? '<button class="btn btn-danger" type="button" onclick="App.toggleAnnounce(false)">ปิดประกาศเสียง</button>'
+          : '<button class="btn btn-primary" type="button" onclick="App.toggleAnnounce(true)">เปิดประกาศเสียงในเครื่องนี้</button>') +
+      '</div>'
+    );
+  }
+
+  function setAnnounce(key, val){ announceCfg[key] = val; saveAnnounce(); }
+
+  function toggleAnnounce(on){
+    announceCfg.on = !!on;
+    if(on){
+      unlockAudio();
+      markAllAnnounced();   // ไม่ย้อนประกาศคิวที่เรียกไปแล้ว
+      if('speechSynthesis' in window) speechSynthesis.speak(new SpeechSynthesisUtterance(''));   // ปลดล็อกเสียงด้วยการแตะครั้งนี้
+      toast('เปิดประกาศเสียงแล้ว · เปิดหน้านี้ค้างไว้ที่ฝั่งร้านค้า');
+    } else {
+      if('speechSynthesis' in window) speechSynthesis.cancel();
+      toast('ปิดประกาศเสียงแล้ว');
+    }
+    saveAnnounce(); closeModal();
+  }
+
+  function testAnnounce(){ announce({ name:'คุณนัท', code:'A01' }); }
+
   /* ---------- settings / reset ---------- */
   function openSettings(){
     const orders = getOrders();
@@ -1206,13 +1470,14 @@ const App = (() => {
     renderMenu();
     renderCart();
     if(state.mode === 'customer') renderMyOrders();
-    else renderShop();
+    else { renderShop(); announceNewCalls(); }
   }
 
   /* ---------- init ---------- */
   function init(){
     state.cart = readJSON(LS_CART, {}) || {};
     state.myIds = readJSON(LS_MYIDS, []) || [];
+    adoptUrlIds();
 
     // ชื่อที่ใช้ล่าสุด
     try{
@@ -1236,6 +1501,7 @@ const App = (() => {
     setInterval(() => { if(!document.hidden) render(); }, 10000);
 
     renderSyncNote();
+    renderAnnounceBtn();
     // แตะหน้าจอครั้งแรก → เปิดใช้เสียงแจ้งเตือน (มือถือบล็อกเสียงจนกว่าผู้ใช้จะแตะ)
     document.addEventListener('pointerdown', unlockAudio, { once: true });
     if(REMOTE){
@@ -1255,7 +1521,7 @@ const App = (() => {
     setMode, addToCart, clearCart, openCheckout, confirmOrder, onNameInput,
     setFilter, setStatus, callCustomer, deleteOrder,
     openCallBoard, clearCalls, openSettings, resetAll, forgetPin, openModal, closeModal,
-    dismissCallAlert
+    dismissCallAlert, enablePush, openAnnounce, setAnnounce, toggleAnnounce, testAnnounce
   };
 })();
 </script>
