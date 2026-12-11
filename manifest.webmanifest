@@ -1,7 +1,7 @@
 {
   "name": "AGAVE Cocktail Bar",
   "short_name": "AGAVE",
-  "description": "สั่งค็อกเทลงานแต่งคุณแมน & คุณสต็อป",
+  "description": "สั่งค็อกเทลงานแต่งคุณสต็อป & คุณแมน",
   "scope": "./",
   "display": "standalone",
   "background_color": "#0f0d13",
